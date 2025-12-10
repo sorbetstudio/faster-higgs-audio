@@ -81,7 +81,7 @@ def normalize_chinese_punctuation(text):
 
 
 def prepare_chunk_text(
-    text, chunk_method: Optional[str] = None, chunk_max_word_num: int = 100, chunk_max_num_turns: int = 1, chunk_max_pause_leeway: float = 0.0
+    text, chunk_method: Optional[str] = None, chunk_max_word_num: int = 100, chunk_max_num_turns: int = 1, chunk_max_pause_leeway: float = 0.1
 ):
     """Chunk the text into smaller pieces. We will later feed the chunks one by one to the model.
 
@@ -100,7 +100,7 @@ def prepare_chunk_text(
     chunk_max_num_turns : int, optional
         The maximum number of turns for each chunk when "speaker" chunking method is used,
     chunk_max_pause_leeway : float, optional
-        The percentage leeway for finding pauses when "pause" chunking method is used, by default 0.0
+        The percentage leeway for finding pauses when "pause" chunking method is used, by default 10%
 
     Returns
     -------
