@@ -81,7 +81,7 @@ def normalize_chinese_punctuation(text):
 
 
 def prepare_chunk_text(
-    text, chunk_method: Optional[str] = None, chunk_max_word_num: int = 100, chunk_max_num_turns: int = 1
+    text, chunk_method: Optional[str] = None, chunk_max_word_num: int = 100, chunk_max_num_turns: int = 1, chunk_max_pause_leeway: float = 0.0
 ):
     """Chunk the text into smaller pieces. We will later feed the chunks one by one to the model.
 
@@ -99,6 +99,8 @@ def prepare_chunk_text(
         The maximum number of words for each chunk when "word" chunking method is used, by default 100
     chunk_max_num_turns : int, optional
         The maximum number of turns for each chunk when "speaker" chunking method is used,
+    chunk_max_pause_leeway : float, optional
+        The percentage leeway for finding pauses when "pause" chunking method is used, by default 0.0
 
     Returns
     -------
@@ -133,15 +135,11 @@ def prepare_chunk_text(
             return merged_chunks
         return speaker_chunks
     elif chunk_method == "word":
-        # TODO: We may improve the logic in the future
-        # For long-form generation, we will first divide the text into multiple paragraphs by splitting with "\n\n"
-        # After that, we will chunk each paragraph based on word count
         language = langid.classify(text)[0]
         paragraphs = text.split("\n\n")
         chunks = []
         for idx, paragraph in enumerate(paragraphs):
             if language == "zh":
-                # For Chinese, we will chunk based on character count
                 words = list(jieba.cut(paragraph, cut_all=False))
                 for i in range(0, len(words), chunk_max_word_num):
                     chunk = "".join(words[i : i + chunk_max_word_num])
@@ -153,9 +151,82 @@ def prepare_chunk_text(
                     chunks.append(chunk)
             chunks[-1] += "\n\n"
         return chunks
+    elif chunk_method == "pause":
+        language = langid.classify(text)[0]
+        leeway = int(chunk_max_word_num * chunk_max_pause_leeway)
+        chunks = []
+        if language == "zh":
+            words = list(jieba.cut(text, cut_all=False))
+        else:
+            words = text.split(" ")
+        i = 0
+        while i < len(words):
+            target_end = min(i + chunk_max_word_num, len(words))
+            search_start = max(target_end - leeway, i + 1)
+            search_end = min(target_end + leeway, len(words))
+            best_split = target_end
+            if language == "zh":
+                chunk_text = "".join(words[i:search_end])
+                target_pos = len("".join(words[i:target_end]))
+                if "\n\n" in chunk_text:
+                    pos = chunk_text.rfind("\n\n", 0, target_pos + leeway)
+                    if pos != -1 and pos >= target_pos - leeway:
+                        char_count = 0
+                        for idx in range(i, search_end):
+                            char_count += len(words[idx])
+                            if char_count > pos + 2:
+                                best_split = idx
+                                break
+                elif "。" in chunk_text:
+                    pos = chunk_text.rfind("。", 0, target_pos + leeway)
+                    if pos != -1 and pos >= target_pos - leeway:
+                        char_count = 0
+                        for idx in range(i, search_end):
+                            char_count += len(words[idx])
+                            if char_count > pos + 1:
+                                best_split = idx
+                                break
+                else:
+                    for punct in ["，", "、", "；", "：", "！", "？"]:
+                        pos = chunk_text.rfind(punct, 0, target_pos + leeway)
+                        if pos != -1 and pos >= target_pos - leeway:
+                            char_count = 0
+                            for idx in range(i, search_end):
+                                char_count += len(words[idx])
+                                if char_count > pos + 1:
+                                    best_split = idx
+                                    break
+                            break
+                chunk = "".join(words[i:best_split])
+            else:
+                reconstructed = []
+                for idx in range(search_start, search_end):
+                    word = words[idx] if idx < len(words) else ""
+                    reconstructed.append((idx, word))
+                found = False
+                for idx, word in reversed(reconstructed):
+                    if "\n\n" in word:
+                        best_split = idx + 1
+                        found = True
+                        break
+                if not found:
+                    for idx, word in reversed(reconstructed):
+                        if word.endswith(".") or word.endswith("!") or word.endswith("?"):
+                            best_split = idx + 1
+                            found = True
+                            break
+                if not found:
+                    for idx, word in reversed(reconstructed):
+                        if word.endswith(",") or word.endswith(";") or word.endswith(":"):
+                            best_split = idx + 1
+                            found = True
+                            break
+                chunk = " ".join(words[i:best_split])
+            chunks.append(chunk)
+            i = best_split
+        return chunks
     else:
         raise ValueError(f"Unknown chunk method: {chunk_method}")
-
 
 def _build_system_message_with_audio_prompt(system_message):
     contents = []
