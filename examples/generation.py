@@ -92,9 +92,6 @@ def prepare_chunk_text(
     chunk_method : str, optional
         The method to use for chunking. Options are "speaker", "word", or None. By default, we won't use any chunking and
         will feed the whole text to the model.
-    replace_speaker_tag_with_special_tags : bool, optional
-        Whether to replace speaker tags with special tokens, by default False
-        If the flag is set to True, we will replace [SPEAKER0] with <|speaker_id_start|>SPEAKER0<|speaker_id_end|>
     chunk_max_word_num : int, optional
         The maximum number of words for each chunk when "word" chunking method is used, by default 100
     chunk_max_num_turns : int, optional
@@ -135,15 +132,11 @@ def prepare_chunk_text(
             return merged_chunks
         return speaker_chunks
     elif chunk_method == "word":
-        # TODO: We may improve the logic in the future
-        # For long-form generation, we will first divide the text into multiple paragraphs by splitting with "\n\n"
-        # After that, we will chunk each paragraph based on word count
         language = langid.classify(text)[0]
         paragraphs = text.split("\n\n")
         chunks = []
         for idx, paragraph in enumerate(paragraphs):
             if language == "zh":
-                # For Chinese, we will chunk based on character count
                 words = list(jieba.cut(paragraph, cut_all=False))
                 for i in range(0, len(words), chunk_max_word_num):
                     chunk = "".join(words[i : i + chunk_max_word_num])
@@ -156,22 +149,67 @@ def prepare_chunk_text(
             chunks[-1] += "\n\n"
         return chunks
     elif chunk_method == "pause":
+        import re
+        
         language = langid.classify(text)[0]
         leeway = int(chunk_max_word_num * chunk_max_pause_leeway)
         chunks = []
+        
+        # Common abbreviations that end with periods but aren't sentence boundaries
+        abbreviations = {
+            'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'inc', 'ltd', 'corp',
+            'etc', 'vs', 'e.g', 'i.e', 'ph.d', 'b.a', 'u.s', 'u.k', 'a.m', 'p.m'
+        }
+        
+        def is_valid_sentence_end(words, idx):
+            """Check if position is a valid sentence boundary."""
+            if idx >= len(words):
+                return False
+            
+            word = words[idx].lower().rstrip('."\'!?')
+            
+            # Check if it's a known abbreviation
+            if word in abbreviations:
+                return False
+            
+            # Check for single letter followed by period (e.g., "U.S.")
+            if len(word) == 1 and idx < len(words) - 1:
+                next_word = words[idx + 1]
+                if next_word and next_word[0].isupper():
+                    # Could be initial, but check if next word looks like continuation
+                    return False
+            
+            # Check for patterns like U.S. (multiple single letters with periods)
+            if re.match(r'^[a-z](\.[a-z])+$', word):
+                return False
+            
+            return True
+        
+        def is_dialogue_quote_end(words, idx):
+            """Check if this is the end of dialogue (quote followed by newline)."""
+            if idx >= len(words):
+                return False
+            word = words[idx]
+            # Check if word ends with closing quote and is followed by newline in original
+            return word.endswith('"') or word.endswith('"') or word.endswith("'")
+        
         if language == "zh":
             words = list(jieba.cut(text, cut_all=False))
         else:
             words = text.split(" ")
+        
         i = 0
         while i < len(words):
             target_end = min(i + chunk_max_word_num, len(words))
             search_start = max(target_end - leeway, i + 1)
             search_end = min(target_end + leeway, len(words))
             best_split = target_end
+            
             if language == "zh":
                 chunk_text = "".join(words[i:search_end])
                 target_pos = len("".join(words[i:target_end]))
+                
+                # Priority 1: Paragraph break
                 if "\n\n" in chunk_text:
                     pos = chunk_text.rfind("\n\n", 0, target_pos + leeway)
                     if pos != -1 and pos >= target_pos - leeway:
@@ -181,6 +219,7 @@ def prepare_chunk_text(
                             if char_count > pos + 2:
                                 best_split = idx
                                 break
+                # Priority 2: Full stop
                 elif "。" in chunk_text:
                     pos = chunk_text.rfind("。", 0, target_pos + leeway)
                     if pos != -1 and pos >= target_pos - leeway:
@@ -190,6 +229,7 @@ def prepare_chunk_text(
                             if char_count > pos + 1:
                                 best_split = idx
                                 break
+                # Priority 3: Other punctuation
                 else:
                     for punct in ["，", "、", "；", "：", "！", "？"]:
                         pos = chunk_text.rfind(punct, 0, target_pos + leeway)
@@ -207,31 +247,45 @@ def prepare_chunk_text(
                 for idx in range(search_start, search_end):
                     word = words[idx] if idx < len(words) else ""
                     reconstructed.append((idx, word))
+                
                 found = False
+                
+                # Priority 1: Paragraph break (highest priority)
                 for idx, word in reversed(reconstructed):
                     if "\n\n" in word:
                         best_split = idx + 1
                         found = True
                         break
+                
+                # Priority 2: Sentence ending punctuation (but not dialogue quotes or abbreviations)
                 if not found:
                     for idx, word in reversed(reconstructed):
+                        # Skip if it's a dialogue quote ending
+                        if is_dialogue_quote_end(words, idx):
+                            continue
+                        
                         if word.endswith(".") or word.endswith("!") or word.endswith("?"):
-                            best_split = idx + 1
-                            found = True
-                            break
+                            if is_valid_sentence_end(words, idx):
+                                best_split = idx + 1
+                                found = True
+                                break
+                
+                # Priority 3: Comma, semicolon, colon
                 if not found:
                     for idx, word in reversed(reconstructed):
                         if word.endswith(",") or word.endswith(";") or word.endswith(":"):
                             best_split = idx + 1
                             found = True
                             break
+                
                 chunk = " ".join(words[i:best_split])
+            
             chunks.append(chunk)
             i = best_split
+        
         return chunks
     else:
         raise ValueError(f"Unknown chunk method: {chunk_method}")
-
 
 def _build_system_message_with_audio_prompt(system_message):
     contents = []
