@@ -135,11 +135,15 @@ def prepare_chunk_text(
             return merged_chunks
         return speaker_chunks
     elif chunk_method == "word":
+        # TODO: We may improve the logic in the future
+        # For long-form generation, we will first divide the text into multiple paragraphs by splitting with "\n\n"
+        # After that, we will chunk each paragraph based on word count
         language = langid.classify(text)[0]
         paragraphs = text.split("\n\n")
         chunks = []
         for idx, paragraph in enumerate(paragraphs):
             if language == "zh":
+                # For Chinese, we will chunk based on character count
                 words = list(jieba.cut(paragraph, cut_all=False))
                 for i in range(0, len(words), chunk_max_word_num):
                     chunk = "".join(words[i : i + chunk_max_word_num])
@@ -227,6 +231,7 @@ def prepare_chunk_text(
         return chunks
     else:
         raise ValueError(f"Unknown chunk method: {chunk_method}")
+
 
 def _build_system_message_with_audio_prompt(system_message):
     contents = []
