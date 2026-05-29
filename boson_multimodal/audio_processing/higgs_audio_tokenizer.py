@@ -89,7 +89,15 @@ class HiggsAudioTokenizer(nn.Module):
             self.encoder_semantic_dim = 768
 
         elif semantic_techer == "hubert_base_general":
-            self.semantic_model = AutoModel.from_pretrained("bosonai/hubert_base", trust_remote_code=True)
+            try:
+                from huggingface_hub import try_to_load_from_cache, snapshot_download
+                _cached = try_to_load_from_cache("bosonai/hubert_base", "config.json")
+                _local_files_only = _cached is not None
+            except Exception:
+                _local_files_only = False
+            self.semantic_model = AutoModel.from_pretrained(
+                "bosonai/hubert_base", trust_remote_code=True, local_files_only=_local_files_only
+            )
             self.semantic_sample_rate = 16000
             self.semantic_dim = 768
             self.encoder_semantic_dim = 768
